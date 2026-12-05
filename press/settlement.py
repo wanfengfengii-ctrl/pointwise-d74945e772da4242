@@ -21,8 +21,22 @@ class PressSettlement:
         self.reply_faults = dict(reply_faults or {})
         if any(mode not in ('before', 'after') for mode in self.reply_faults.values()):
             raise ValueError('Invalid press reply fixture')
+        queue.db.execute('''
+            CREATE TABLE IF NOT EXISTS withdrawn_press_editions (
+                edition_id TEXT PRIMARY KEY
+            )
+        ''')
+
+    def edition_withdrawn(self, edition_id: str) -> bool:
+        return self.queue.db.execute(
+            'SELECT 1 FROM withdrawn_press_editions WHERE edition_id = ?', (edition_id,)
+        ).fetchone() is not None
 
     def report(self, intent_id: int, order_id: str, page: FrozenPage) -> PressReport | None:
+        # A late or replayed dispatch may never draw paper from a withdrawn edition,
+        # nor write that edition's body back into the press library.
+        if self.edition_withdrawn(page.edition_id):
+            return PressReport('pending')
         # The device commits independently before the caller sees any reply.
         with self.queue.db:
             self.queue.db.execute('BEGIN IMMEDIATE')
@@ -47,6 +61,23 @@ class PressSettlement:
             if action is None:
                 return PressReport('pending')
             return self._inspect(action, order_id, page)
+
+    def withdraw_edition(self, edition_id: str) -> None:
+        """Forget one edition's body and bar any late or replayed dispatch."""
+        self.queue.db.execute(
+            'INSERT INTO withdrawn_press_editions(edition_id) VALUES (?) '
+            'ON CONFLICT(edition_id) DO NOTHING', (edition_id,),
+        )
+        self.queue.db.execute(
+            "UPDATE press_actions SET page_text = '' WHERE edition_id = ?", (edition_id,),
+        )
+        self.queue.db.execute(
+            "UPDATE press_actions SET state = 'retired' "
+            "WHERE edition_id = ? AND state = 'queued'", (edition_id,),
+        )
+        self.journal.db.execute(
+            "UPDATE feeds SET page_text = '' WHERE edition_id = ?", (edition_id,),
+        )
 
     def sample_output(self, action: PressAction) -> str:
         if action.kind != 'sample' or not self._evidence_matches(action):

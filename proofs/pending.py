@@ -54,6 +54,11 @@ class PendingSamples:
         row = self.db.execute(f'SELECT {self.columns} FROM samples WHERE request_id = ?', (request_id,)).fetchone()
         return PendingSample(*row)
 
+    def known(self, request_id: str) -> bool:
+        return self.db.execute(
+            'SELECT 1 FROM samples WHERE request_id = ?', (request_id,)
+        ).fetchone() is not None
+
     def find_by_sheet(self, paper_id: str) -> PendingSample | None:
         row = self.db.execute(f'SELECT {self.columns} FROM samples WHERE paper_id = ?', (paper_id,)).fetchone()
         return PendingSample(*row) if row else None

@@ -11,8 +11,17 @@ from handover.checks import DeliveryRejected, HandoverCheck
 from handover.history import ReceiptHistory, ReceiptNotFound
 from handover.receipts import ReceiptStore
 from handover.release import HandoverRelease
-from layout.drafts import DraftNotFound, DraftStore
-from layout.editions import EditionNotFound, EditionStore
+from layout.drafts import (
+    DraftEditsClosed,
+    DraftNotFound,
+    DraftStore,
+    DraftWithdrawn,
+)
+from layout.editions import (
+    EditionWithdrawn,
+    EditionNotFound,
+    EditionStore,
+)
 from layout.page_source import PageNotFound, PageSource
 from layout.pagination import InvalidPageLayout, PageLayout
 from layout.proofs import BlankProof, preview_proof
@@ -30,6 +39,13 @@ from proofs.jobs import SampleJobs
 from proofs.marks import MarkStore
 from proofs.pending import PendingSamples, SampleParameterMismatch
 from proofs.pickup import SamplePickup
+from withdrawals.errors import (
+    WithdrawalClosed,
+    WithdrawalNotFound,
+    WithdrawalParameterMismatch,
+)
+from withdrawals.service import WithdrawalService
+from withdrawals.store import WithdrawalStore
 
 
 class BadRequest(ValueError):
@@ -51,8 +67,14 @@ ERRORS = {
     ReceiptNotFound: (404, 'receipt_not_found'),
     PressActionNotFound: (404, 'press_action_not_found'),
     RouteNotFound: (404, 'route_not_found'),
+    WithdrawalNotFound: (404, 'withdrawal_not_found'),
+    DraftWithdrawn: (410, 'draft_withdrawn'),
+    WithdrawalClosed: (409, 'withdrawal_in_progress'),
+    EditionWithdrawn: (409, 'edition_withdrawn'),
+    DraftEditsClosed: (409, 'draft_withdrawn'),
     OrderParameterMismatch: (409, 'order_parameters_changed'),
     SampleParameterMismatch: (409, 'sample_parameters_changed'),
+    WithdrawalParameterMismatch: (409, 'withdrawal_parameters_changed'),
     PressBusy: (409, 'press_busy'),
     DeliveryRejected: (409, 'delivery_rejected'),
     PaperUnavailable: (409, 'paper_unavailable'),
@@ -109,19 +131,23 @@ class PrintRoom:
         self.editions = EditionStore(office)
         pages = PageSource(self.editions)
         self.orders = OrderStore(office)
-        attempts = AttemptStore(office)
+        self.attempts = AttemptStore(office)
         self.journal = PressJournal(device)
         self.trays = TrayStore(device)
         self.queue = PressQueue(device, ImpressionEngine(self.journal, self.trays))
-        settlement = PressSettlement(self.queue, self.journal, self.trays, reply_faults)
+        self.settlement = PressSettlement(self.queue, self.journal, self.trays, reply_faults)
         self.pending = PendingSamples(device)
-        self.samples = SampleJobs(pages, self.queue, settlement, self.pending, sample_tray)
+        self.samples = SampleJobs(pages, self.queue, self.settlement, self.pending, sample_tray)
         self.pickup = SamplePickup(self.pending, MarkStore(device), self.trays)
         self.intake = OrderIntake(pages, self.orders)
-        self.resume = OrderResumer(OrderDispatcher(pages, self.orders, attempts, settlement))
+        self.resume = OrderResumer(OrderDispatcher(pages, self.orders, self.attempts, self.settlement))
         receipts = ReceiptStore(office)
         self.release = HandoverRelease(HandoverCheck(self.orders, self.journal, self.trays), receipts, self.trays)
         self.history = ReceiptHistory(receipts)
+        self.withdrawals = WithdrawalService(
+            self.drafts, self.editions, self.orders, self.attempts,
+            self.settlement, WithdrawalStore(office),
+        )
 
     def close(self):
         try:
@@ -130,7 +156,26 @@ class PrintRoom:
             self.device.close()
 
     def select_proof(self, draft_id, revision):
+        if self.drafts.withdrawn(draft_id):
+            raise DraftWithdrawn(draft_id)
         return preview_proof(self.drafts.load_revision(draft_id, revision))
+
+    def read_edition(self, edition_id):
+        if not self.editions.withdrawn(edition_id):
+            return show_pages(self.editions.load(identifier(edition_id)))
+        materialized = self.editions.load_metadata(identifier(edition_id))
+        return {
+            'edition_id': materialized.edition_id,
+            'draft_id': materialized.draft_id,
+            'revision': materialized.revision,
+            'pages': [asdict(page) for page in materialized.pages]
+        }
+
+    def freeze(self, draft_id, revision):
+        if self.drafts.withdrawn(draft_id):
+            raise DraftEditsClosed(draft_id)
+        proof = self.select_proof(draft_id, revision)
+        return show_pages(self.editions.freeze(proof))
 
     def read_press(self):
         with self.device:
@@ -219,10 +264,10 @@ class PrintRoomHandler(BaseHTTPRequestHandler):
                 proof = room.select_proof(identifier(draft_id), path_number(revision))
                 return 200, show_pages(proof)
             case 'POST', ('editions',):
-                proof = room.select_proof(identifier(body.get('draft_id')), positive(body.get('revision')))
-                return 201, show_pages(room.editions.freeze(proof))
+                proof = room.freeze(identifier(body.get('draft_id')), positive(body.get('revision')))
+                return 201, proof
             case 'GET', ('editions', edition_id):
-                return 200, show_pages(room.editions.load(identifier(edition_id)))
+                return 200, room.read_edition(edition_id)
             case 'POST', ('samples',):
                 sample = room.samples.print_sample(identifier(body.get('request_id')),
                                                    identifier(body.get('edition_id')),
@@ -247,6 +292,13 @@ class PrintRoomHandler(BaseHTTPRequestHandler):
                 return 200, asdict(receipt)
             case 'GET', ('orders', order_id, 'receipt'):
                 return 200, asdict(room.history.lookup(identifier(order_id)))
+            case 'POST', ('withdrawals',):
+                withdrawal, status = room.withdrawals.request(
+                    identifier(body.get('withdrawal_id')), identifier(body.get('draft_id')))
+                return status, asdict(withdrawal)
+            case 'GET', ('withdrawals', withdrawal_id):
+                withdrawal, status = room.withdrawals.lookup(identifier(withdrawal_id))
+                return status, asdict(withdrawal)
             case 'GET', ('_press',) if room.fixture:
                 return 200, room.read_press()
             case 'POST', ('_press', 'actions', action_id, operation) if room.fixture:

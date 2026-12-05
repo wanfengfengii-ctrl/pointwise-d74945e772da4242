@@ -1,11 +1,11 @@
+from layout.editions import EditionWithdrawn
 from layout.page_source import PageSource
-from orders.attempts import AttemptStore
 from orders.status import OrderStatus, OrderStore
 from press.settlement import PressReport, PressSettlement
 
 
 class OrderDispatcher:
-    def __init__(self, pages: PageSource, orders: OrderStore, attempts: AttemptStore, press: PressSettlement):
+    def __init__(self, pages: PageSource, orders: OrderStore, attempts, press: PressSettlement):
         self.pages = pages
         self.orders = orders
         self.attempts = attempts
@@ -17,6 +17,10 @@ class OrderDispatcher:
             current = self.orders.require(order_id)
             if current.state not in ('active', 'retryable'):
                 return current
+            # No order may be handed to the press while its draft is under a
+            # withdrawal: that is a fresh impression of a withdrawn page.
+            if self.pages.editions.edition_blocked(current.edition_id):
+                raise EditionWithdrawn(current.edition_id)
             if current.state == 'retryable':
                 current = self.orders.apply_status(current, 'active')
             attempt = self.attempts.find_open(order_id) or self.attempts.begin(order_id)

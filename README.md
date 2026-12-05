@@ -38,6 +38,8 @@ POST 和 PUT 的请求体为 JSON 对象，使用 `Content-Type: application/jso
 | `GET /orders/{order_id}` | 只读正式单。`active` 为在办，`pending` 为待核，`retryable` 为旧次已结清可补印，`printed` 为实出可交。 |
 | `POST /orders/{order_id}/deliver` | `paper_id`。用已核实的本单正式纸签交，返回 `receipt_id`、原版页和纸号。 |
 | `GET /orders/{order_id}/receipt` | 按原号回查签存结果。 |
+| `POST /withdrawals` | `withdrawal_id`、`draft_id`。受理待办返回 202，撤成返回 200，回执含两项原参和 `state`。 |
+| `GET /withdrawals/{withdrawal_id}` | 按号查回执及状态码，不推进撤稿。 |
 
 返回错误对象含 `error` 和 `message`。非法版心或请求格式报 400，全空白校样报 422。缺稿、缺版、缺页、未知正式单和未签交首执报 404。已经受理的同号换版或换页、另一正式单仍待核、按样张入口取正式纸或用错误实纸签交均报 409。缺版、缺页或换参不会新增走纸。样纸和异单纸不能签作正式纸。
 

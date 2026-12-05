@@ -53,6 +53,13 @@ class AttemptStore:
             (attempt_id,),
         )
 
+    def retire(self, attempt_id: int) -> None:
+        self.db.execute(
+            "UPDATE dispatch_attempts SET outcome = 'unprinted' "
+            "WHERE attempt_id = ? AND outcome = 'open'",
+            (attempt_id,),
+        )
+
     def settle(self, attempt_id: int, outcome: str) -> None:
         if outcome not in ('printed', 'unprinted'):
             raise ValueError('An attempt requires a terminal outcome')
