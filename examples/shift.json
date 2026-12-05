@@ -1,0 +1,11 @@
+{
+  "draft": {
+    "text": "甲乙丙丁戊己\n庚辛壬癸\n子丑寅卯",
+    "width": 3,
+    "lines_per_page": 2
+  },
+  "revised_text": "甲乙丙丁戊己\n社区阅览说明\n子丑寅卯",
+  "proof_request": {"request_id": "S1", "page_number": 2},
+  "print_request": {"order_id": "J", "page_number": 2},
+  "inspection_mark": "版心、分页通过"
+}
